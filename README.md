@@ -25,12 +25,12 @@ Both modes keep the desk fixed, so the model never has to hunt for the basics.
 
 ## How it works
 
-Each step DSH resolves the model-visible tools with `tools.resolve()`, and the prompt provider renders that list. The plugin wraps that one call:
+Each step DSH resolves the model-visible tools from the registry as the agent sees it: the prompt renders those declarations, and a call the step did not declare fails as `UNKNOWN_TOOL`. So the plugin shrinks the table where the agent's own view is defined — it restricts the agent's scope with `ctx.tools.restrict()`:
 
 - **Drawer mode** admits only the desk set plus three bridge tools — `find_tool`, `describe_tool`, `use_tool`;
 - **Desk mode** also admits whatever this agent already looked up or called (the oldest goes back into the drawer past the desk size);
-- the hidden names are listed in a compact **tool drawer** note in the system prompt, so the model always knows what exists;
-- `use_tool` dispatches through the normal tool pipeline, so approvals, timeouts and result rendering — images included — behave exactly like a direct call.
+- the hidden names are listed in a compact **tool drawer** note in the system prompt, with the cheapest way to fetch one: a known name and arguments go straight to `use_tool`, a known name on its own comes back with that tool's parameter schema, and only an unknown name needs `find_tool`;
+- `use_tool` lifts the restriction for its own dispatch and puts it back afterwards, so it still runs through the normal tool pipeline: approvals, timeouts and result rendering — images included — behave exactly like a direct call.
 
 Nothing is persisted, no tool registration is changed, and no preset is touched. Unload the plugin and DSH is back to its stock tool list.
 
@@ -58,12 +58,13 @@ The panel follows DSH's language: English by default; DSH's Chinese locale (incl
 
 | DSH | Verified |
 |---|---|
-| 0.2.2-rc.3 | 2026-11-16 |
-| 0.2.2-rc.5 | 2026-11-18 |
+| 0.3.0-rc.1 | 2026-12-13 |
+
+Plugin 0.2.0 and later target DSH 0.3. DSH 0.2 removed the `tools.resolve()` seam this plugin used to wrap, so the 0.1.x line stops at 0.2.2-rc.5.
 
 ## Notes
 
-- If the model calls a drawer tool without looking it up first, it gets `UNKNOWN_TOOL`; the drawer note spells out the lookup steps.
+- A direct call to a drawer tool by its real name still fails with `UNKNOWN_TOOL`; the note sends the model through `use_tool` instead, which needs no lookup first.
 - Drawer mode trades one extra round trip per hidden-tool call for a much smaller prompt.
 - Desk mode changes the tool list, which invalidates llama.cpp's prompt prefix cache — expect one slower step per change.
 

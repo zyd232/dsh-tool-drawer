@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-drawer",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Put every tool in a drawer: everyday tools stay on the desk, everything else is fetched on demand.",
   "type": "module",
   "main": "lib/index.js",
@@ -19,7 +19,7 @@
     "locale"
   ],
   "scripts": {
-    "test": "node --test tests/drawer.test.js tests/gate.test.js tests/smoke.test.js tests/docs.test.js"
+    "test": "node --test tests/drawer.test.js tests/restrict.test.js tests/smoke.test.js tests/docs.test.js"
   },
   "dsh": {
     "bundle": {
@@ -31,19 +31,18 @@
         "@deepseek-ai/dsh-client-ui-settings"
       ]
     },
-    "verifiedWith": "0.2.2-rc.5",
+    "verifiedWith": "0.3.0-rc.1",
     "compatibility": {
-      "dsh": ">=0.2.2-rc.3",
+      "dsh": ">=0.3.0-rc.1",
       "dshReleases": {
-        "0.2.2-rc.3": "compatible",
-        "0.2.2-rc.5": "compatible"
+        "0.3.0-rc.1": "compatible"
       }
     }
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.3",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.2"
   },
   "peerDependenciesMeta": {
@@ -64,6 +63,7 @@
     "@deepseek-ai/schemastery": "^3.18.2"
   },
   "engines": {
+    "dsh": "^0.3.0-rc.1",
     "node": "^22.19.0 || >=24.0.0"
   },
   "packageManager": "pnpm@11.7.0",

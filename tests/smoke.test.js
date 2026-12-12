@@ -20,24 +20,36 @@ function assertLossless(value, path = '$') {
 function catalog() {
   return [
     { name: 'read', description: 'read a file', parameters: { type: 'object' } },
-    { name: 'mcp__comfy-mcp__run_workflow', description: 'Run a ComfyUI workflow', parameters: { type: 'object', properties: { file: { type: 'string' } } } },
+    { name: 'run_code', description: 'run a program', parameters: { type: 'object' } },
+    { name: 'mcp__comfy-mcp__run_workflow', description: 'Run a ComfyUI workflow', parameters: { type: 'object', properties: { file: { type: 'string' } }, required: ['file'] } },
     { name: 'mcp__comfy-mcp__generate_image', description: 'Generate an image from a prompt', parameters: { type: 'object' } },
     { name: 'web_search', description: 'Search the web', parameters: { type: 'object' } },
   ]
 }
 
+/**
+ * A host standing in for DSH 0.3: `ctx.tools.getAll()` answers the unscoped
+ * registry view, a created Agent carries its own `restrict()` in its context,
+ * and the system prompt takes a registered runtime context.
+ */
 function harness(options = {}) {
+  const base = catalog()
   const registered = new Map()
   const listeners = new Map()
   const executed = []
-  const view = new Map(catalog().map((definition) => [definition.name, definition]))
+  const contexts = new Map()
+  const denied = new WeakMap()
+  const effects = []
+
   const tools = {
-    async resolve() {
-      return { dispose() {}, view: () => view }
+    getAll(agent) {
+      const list = [...base, ...registered.values()]
+      if (agent === undefined) return list
+      const skip = denied.get(agent)
+      return skip === undefined ? list : list.filter((definition) => !skip.has(definition.name))
     },
-    definitions(_agent, toolSet) {
-      if (toolSet !== undefined) return [...toolSet.view(_agent).values()]
-      return catalog()
+    get(name, agent) {
+      return this.getAll(agent).find((definition) => definition.name === name)
     },
     register(definition) {
       if (registered.has(definition.name)) throw new Error(`duplicate tool "${definition.name}"`)
@@ -63,8 +75,15 @@ function harness(options = {}) {
       }
     },
   }
+
   const ctx = {
     tools,
+    systemPrompt: {
+      context(definition) {
+        contexts.set(definition.name, definition)
+        return () => contexts.delete(definition.name)
+      },
+    },
     logger: { debug() {}, warn() {} },
     on(name, handler) {
       listeners.set(name, handler)
@@ -72,13 +91,51 @@ function harness(options = {}) {
     },
     effect(fn) {
       const dispose = fn()
-      return () => {
+      const once = () => {
         if (typeof dispose === 'function') dispose()
       }
+      effects.push(once)
+      return once
     },
   }
   apply(ctx, options.config ?? {})
-  return { registered, listeners, executed, tools }
+
+  /** Mint an Agent whose scope honours `restrict()` and reports its own view. */
+  function agent() {
+    const skip = new Set()
+    const agent = {
+      id: 'agent',
+      ctx: {
+        tools: {
+          restrict(filter) {
+            const added = filter.deny.filter((name) => !skip.has(name))
+            for (const name of filter.deny) skip.add(name)
+            return () => {
+              for (const name of added) skip.delete(name)
+            }
+          },
+        },
+      },
+    }
+    denied.set(agent, skip)
+    return agent
+  }
+
+  function emit(name, payload) {
+    const handler = listeners.get(name)
+    return handler === undefined ? undefined : handler(payload, () => {})
+  }
+
+  function names(agent) {
+    return tools.getAll(agent).map((definition) => definition.name).sort()
+  }
+
+  /** Unload the plugin the way Cordis does: run every registered effect disposer. */
+  function unload() {
+    for (const dispose of effects.splice(0)) dispose()
+  }
+
+  return { registered, listeners, executed, contexts, tools, agent, emit, names, unload }
 }
 
 const exec = (extra = {}) => ({
@@ -90,14 +147,27 @@ const exec = (extra = {}) => ({
   ...extra,
 })
 
+/** The desk a default-profile Agent should end up with. */
+const DESK = ['describe_tool', 'find_tool', 'read', 'run_code', 'use_tool']
+
 test('every bridge tool registers', () => {
   const { registered } = harness()
   assert.deepEqual([...registered.keys()].sort(), ['describe_tool', 'find_tool', 'use_tool'])
 })
 
-test('find_tool returns lossless JSON and ranks workflow tools first', async () => {
-  const { registered } = harness()
-  const value = await registered.get('find_tool').execute({ query: 'comfy workflow' }, exec())
+test('a created Agent only sees the desk', () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.deepEqual(host.names(agent), DESK)
+  assert.equal(host.tools.getAll().length, catalog().length + 3, 'the unscoped view keeps every tool')
+})
+
+test('find_tool still finds what the scope no longer admits', async () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const value = await host.registered.get('find_tool').execute({ query: 'comfy workflow' }, exec({ agent }))
   assertLossless(value)
   assert.equal(value.mode, 'proxy')
   assert.equal(value.matches[0].name, 'mcp__comfy-mcp__run_workflow')
@@ -133,17 +203,47 @@ test('describe_tool reports an unknown name without throwing', async () => {
   assert.match(value.text, /没有这个工具/)
 })
 
-test('use_tool dispatches through the tool pipeline and returns the text', async () => {
-  const { registered, executed } = harness()
-  const value = await registered.get('use_tool').execute(
-    { name: 'mcp__comfy-mcp__generate_image', arguments: { prompt: 'cat' } },
-    exec({ toolSet: { view: () => new Map() } }),
-  )
+test('use_tool reaches a hidden tool and restores the restriction', async () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.ok(!host.names(agent).includes('mcp__comfy-mcp__generate_image'))
+
+  const value = await host.registered
+    .get('use_tool')
+    .execute({ name: 'mcp__comfy-mcp__generate_image', arguments: { prompt: 'cat' } }, exec({ agent }))
   assertLossless(value)
   assert.equal(value.isError, false)
   assert.match(value.text, /ran mcp__comfy-mcp__generate_image/)
-  assert.equal(executed.length, 1)
-  assert.deepEqual(JSON.parse(executed[0].calls[0].arguments), { prompt: 'cat' })
+
+  const input = host.executed[0]
+  assert.equal(input.agent, agent)
+  assert.equal(input.toolSet, undefined, '0.3 resolves through the scope, not a passed-in set')
+  assert.equal(input.toolStep, undefined, 'a hidden tool is not part of the step declarations')
+  assert.deepEqual(JSON.parse(input.calls[0].arguments), { prompt: 'cat' })
+
+  assert.deepEqual(host.names(agent), DESK, 'the drawer closes again after the dispatch')
+})
+
+test('use_tool without arguments answers with the parameter schema', async () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const value = await host.registered.get('use_tool').execute({ name: 'mcp__comfy-mcp__run_workflow' }, exec({ agent }))
+  assertLossless(value)
+  assert.equal(value.preview, true)
+  assert.equal(value.tool, 'mcp__comfy-mcp__run_workflow')
+  assert.match(value.parameters, /file/)
+  assert.match(value.description, /ComfyUI workflow/)
+  assert.equal(host.executed.length, 0, 'a preview never dispatches')
+})
+
+test('use_tool runs a tool that needs no arguments', async () => {
+  const host = harness()
+  const value = await host.registered.get('use_tool').execute({ name: 'mcp__comfy-mcp__generate_image' }, exec())
+  assert.equal(value.preview, undefined)
+  assert.equal(host.executed.length, 1)
+  assert.deepEqual(JSON.parse(host.executed[0].calls[0].arguments), {})
 })
 
 test('use_tool refuses bridge tools and unknown names', async () => {
@@ -152,44 +252,91 @@ test('use_tool refuses bridge tools and unknown names', async () => {
   await assert.rejects(() => registered.get('use_tool').execute({ name: 'nope' }, exec()), /没有这个工具/)
 })
 
-test('use_tool surfaces a dispatch failure instead of throwing', async () => {
-  const { registered, tools } = harness()
-  tools.execute = async () => {
+test('use_tool surfaces a dispatch failure and restores the restriction', async () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  host.tools.execute = async () => {
     throw new Error('boom')
   }
-  const value = await registered.get('use_tool').execute({ name: 'web_search' }, exec())
+  const value = await host.registered.get('use_tool').execute({ name: 'web_search' }, exec({ agent }))
   assertLossless(value)
   assert.equal(value.isError, true)
   assert.match(value.text, /boom/)
+  assert.deepEqual(host.names(agent), DESK)
 })
 
-test('the drawer index context is appended once per assembly', async () => {
-  const { listeners } = harness()
-  const handler = listeners.get('system-prompt/assemble')
-  assert.equal(typeof handler, 'function')
-  const settled = { sections: [], contexts: [], variables: {} }
-  const out = await handler(
-    { sections: [], contexts: [], variables: {} },
-    { agent: { id: 'agent' }, toolSet: { view: () => new Map([['read', { name: 'read' }]]) } },
-    async () => settled,
-  )
-  assert.equal(out.contexts.length, 1)
-  assert.equal(out.contexts[0].name, 'tool-drawer:catalog')
-  assert.match(out.contexts[0].text, /工具抽屉/)
-  assert.match(out.contexts[0].text, /run_workflow/)
+test('the drawer note lists this Agent drawer', () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const note = host.contexts.get('tool-drawer:catalog')
+  assert.equal(typeof note.text, 'function')
+  const text = note.text({ scope: agent })
+  assert.match(text, /工具抽屉/)
+  assert.match(text, /run_workflow/)
+  assert.ok(!text.includes('run_code'), 'the reserved entry is never advertised as hidden')
+  assert.equal(note.order, 300)
+  assert.equal(note.required, true)
 })
 
-test('the master switch suppresses both the filter and the index', async () => {
-  const { listeners, registered } = harness({ config: { enabled: false } })
-  const handler = listeners.get('system-prompt/assemble')
-  const settled = { sections: [], contexts: [], variables: {} }
-  const out = await handler({}, { agent: { id: 'agent' } }, async () => settled)
-  assert.equal(out, settled)
-  const value = await registered.get('find_tool').execute({ query: 'comfy' }, exec())
+test('the drawer note is empty when nothing is hidden', () => {
+  const host = harness({ config: { enabled: false } })
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.equal(host.contexts.get('tool-drawer:catalog').text({ scope: agent }), '')
+})
+
+test('the master switch suppresses the restriction entirely', async () => {
+  const host = harness({ config: { enabled: false } })
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.deepEqual(host.names(agent), [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'use_tool'].sort())
+  const value = await host.registered.get('find_tool').execute({ query: 'comfy' }, exec({ agent }))
   assert.equal(value.mode, 'proxy')
 })
 
-test('a host-evaluated config still drives the drawer', async () => {
+test('a saved setting lands on the next refresh', () => {
+  const config = { coreTools: 'read' }
+  const host = harness({ config })
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.ok(!host.names(agent).includes('web_search'))
+  config.coreTools = 'read, web_search'
+  host.emit('agent/pre-step', { agent })
+  assert.ok(host.names(agent).includes('web_search'), 'a saved change is picked up without a remount')
+})
+
+test('expand mode puts a searched tool on the desk', async () => {
+  const host = harness({ config: { mode: 'expand' } })
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const found = await host.registered.get('find_tool').execute({ query: 'comfy workflow' }, exec({ agent }))
+  const visible = host.names(agent)
+  for (const match of found.matches) {
+    assert.ok(visible.includes(match.name), `${match.name} moved onto the desk`)
+  }
+  assert.ok(!visible.includes('web_search'), 'a tool nobody searched for stays in the drawer')
+})
+
+test('a disposed Agent is forgotten', () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  host.emit('agent/disposed', { agent })
+  assert.deepEqual(host.names(agent), [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'use_tool'].sort())
+})
+
+test('unloading the plugin lifts every restriction it installed', () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.deepEqual(host.names(agent), DESK)
+  host.unload()
+  assert.deepEqual(host.names(agent), catalog().map((definition) => definition.name).sort())
+})
+
+test('a host-evaluated config still drives the drawer', () => {
   // `internal/config` makes the host evaluate the Config schema before apply();
   // every .volatile() field then arrives as a frozen `{ get() }` reference.
   // Reproducing that shape end to end is the regression guard for issue #1:
@@ -201,17 +348,19 @@ test('a host-evaluated config still drives the drawer', async () => {
     maxActive: 2,
     searchLimit: 2,
   })
-  const { tools } = harness({ config: evaluated })
-  const settled = await tools.resolve({ agent: { id: 'agent' } })
-  const visible = [...settled.view({ id: 'agent' }).keys()]
+  const host = harness({ config: evaluated })
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const visible = host.names(agent)
   assert.ok(visible.includes('read'))
   assert.ok(visible.includes('web_search'))
   assert.ok(!visible.includes('mcp__comfy-mcp__run_workflow'))
 })
 
-test('a host-evaluated config can turn the drawer off', async () => {
+test('a host-evaluated config can turn the drawer off', () => {
   const evaluated = Config({ enabled: false })
-  const { tools } = harness({ config: evaluated })
-  const settled = await tools.resolve({ agent: { id: 'agent' } })
-  assert.equal(settled.view({ id: 'agent' }).size, catalog().length)
+  const host = harness({ config: evaluated })
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.equal(host.names(agent).length, catalog().length + 3)
 })

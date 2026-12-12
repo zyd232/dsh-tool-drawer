@@ -12,6 +12,7 @@ import {
   parseToolList,
   pickRef,
   resolveConfig,
+  takesNoArguments,
 } from '../lib/drawer.js'
 
 /**
@@ -97,7 +98,7 @@ test('buildManifest is empty when nothing is hidden', () => {
   assert.equal(buildManifest([], 'proxy'), '')
 })
 
-test('buildManifest lists names by group with counts and the retrieval steps', () => {
+test('buildManifest lists names by group with counts and the retrieval routes', () => {
   const text = buildManifest(
     [
       { name: 'mcp__comfy-mcp__run_workflow', description: 'run' },
@@ -107,8 +108,9 @@ test('buildManifest lists names by group with counts and the retrieval steps', (
     'proxy',
   )
   assert.match(text, /另有 3 个工具/)
+  assert.match(text, /直接 use_tool/, 'a known name needs no lookup first')
+  assert.match(text, /describe_tool/)
   assert.match(text, /find_tool/)
-  assert.match(text, /use_tool/)
   assert.match(text, /mcp:comfy-mcp（2）/)
   assert.match(text, /其他（1）/)
   assert.match(text, /run_workflow/)
@@ -117,6 +119,14 @@ test('buildManifest lists names by group with counts and the retrieval steps', (
 test('buildManifest mentions the desk behaviour in expand mode', () => {
   const text = buildManifest([{ name: 'a', description: 'x' }], 'expand')
   assert.match(text, /留在工具表里/)
+})
+
+test('takesNoArguments reads the required list', () => {
+  assert.equal(takesNoArguments({ parameters: { type: 'object' } }), true)
+  assert.equal(takesNoArguments({ parameters: { type: 'object', required: [] } }), true)
+  assert.equal(takesNoArguments({ parameters: { type: 'object', required: ['file'] } }), false)
+  assert.equal(takesNoArguments({}), true)
+  assert.equal(takesNoArguments(undefined), true)
 })
 
 test('keywordSearch matches name parts and ranks them above description hits', () => {
