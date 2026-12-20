@@ -148,11 +148,11 @@ const exec = (extra = {}) => ({
 })
 
 /** The desk a default-profile Agent should end up with. */
-const DESK = ['describe_tool', 'find_tool', 'read', 'run_code', 'use_tool']
+const DESK = ['describe_tool', 'find_tool', 'mcp_instructions', 'read', 'run_code', 'use_tool']
 
 test('every bridge tool registers', () => {
   const { registered } = harness()
-  assert.deepEqual([...registered.keys()].sort(), ['describe_tool', 'find_tool', 'use_tool'])
+  assert.deepEqual([...registered.keys()].sort(), ['describe_tool', 'find_tool', 'mcp_instructions', 'use_tool'])
 })
 
 test('a created Agent only sees the desk', () => {
@@ -160,7 +160,7 @@ test('a created Agent only sees the desk', () => {
   const agent = host.agent()
   host.emit('agent/created', { agent })
   assert.deepEqual(host.names(agent), DESK)
-  assert.equal(host.tools.getAll().length, catalog().length + 3, 'the unscoped view keeps every tool')
+  assert.equal(host.tools.getAll().length, catalog().length + 4, 'the unscoped view keeps every tool')
 })
 
 test('find_tool still finds what the scope no longer admits', async () => {
@@ -291,7 +291,7 @@ test('the master switch suppresses the restriction entirely', async () => {
   const host = harness({ config: { enabled: false } })
   const agent = host.agent()
   host.emit('agent/created', { agent })
-  assert.deepEqual(host.names(agent), [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'use_tool'].sort())
+  assert.deepEqual(host.names(agent), [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'mcp_instructions', 'use_tool'].sort())
   const value = await host.registered.get('find_tool').execute({ query: 'comfy' }, exec({ agent }))
   assert.equal(value.mode, 'proxy')
 })
@@ -324,7 +324,7 @@ test('a disposed Agent is forgotten', () => {
   const agent = host.agent()
   host.emit('agent/created', { agent })
   host.emit('agent/disposed', { agent })
-  assert.deepEqual(host.names(agent), [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'use_tool'].sort())
+  assert.deepEqual(host.names(agent), [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'mcp_instructions', 'use_tool'].sort())
 })
 
 test('unloading the plugin lifts every restriction it installed', () => {
@@ -362,5 +362,61 @@ test('a host-evaluated config can turn the drawer off', () => {
   const host = harness({ config: evaluated })
   const agent = host.agent()
   host.emit('agent/created', { agent })
-  assert.equal(host.names(agent).length, catalog().length + 3)
+  assert.equal(host.names(agent).length, catalog().length + 4)
+})
+
+/** Drive the assembly waterfall the way the host does: listener(assembly, context, next). */
+function assemble(host, sections) {
+  const handler = host.listeners.get('system-prompt/assemble')
+  assert.ok(handler, 'the plugin listens on system-prompt/assemble')
+  return handler({ sections }, {}, async () => ({ sections }))
+}
+
+test('mcp_instructions lists cached servers and reports a miss', async () => {
+  const off = harness({ config: { mcpInstructions: false } })
+  const offValue = await off.registered.get('mcp_instructions').execute({}, exec())
+  assert.match(offValue.text, /未开启/)
+  const { registered } = harness()
+  const miss = await registered.get('mcp_instructions').execute({ server: 'nope' }, exec())
+  assert.equal(miss.isError, true)
+  assert.match(miss.text, /没有缓存/)
+  const empty = await registered.get('mcp_instructions').execute({}, exec())
+  assert.match(empty.text, /还没有缓存/)
+})
+
+test('the assembly waterfall offloads MCP instruction sections when enabled', async () => {
+  const host = harness({ config: { mcpInstructions: true } })
+  const sections = [
+    { name: 'mcp:comfy-mcp', text: '### MCP server: comfy-mcp\n\nLong routing rules.' },
+    { name: 'mcp:blender', text: 'Blender rules.' },
+    { name: 'mcp-resource-servers', text: 'Use list_mcp_resources …' },
+    { name: 'harness', text: 'base prompt' },
+  ]
+  const result = await assemble(host, sections)
+  assert.match(result.sections[0].text, /^\[抽屉·MCP指令\]/)
+  assert.match(result.sections[0].text, /mcp_instructions\("comfy-mcp"\)/)
+  assert.match(result.sections[1].text, /^\[抽屉·MCP指令\]/)
+  assert.equal(result.sections[2].text, 'Use list_mcp_resources …', 'the resource-servers section is not an mcp:<server> section')
+  assert.equal(result.sections[3].text, 'base prompt', 'other sections pass through')
+
+  const listing = await host.registered.get('mcp_instructions').execute({}, exec())
+  assert.match(listing.text, /blender/)
+  assert.match(listing.text, /comfy-mcp/)
+  const full = await host.registered.get('mcp_instructions').execute({ server: 'comfy-mcp' }, exec())
+  assert.match(full.text, /Long routing rules\./)
+
+  // A second pass sees summaries, not fresh instructions: they stay summaries
+  // and the cache is untouched.
+  const again = await assemble(host, result.sections)
+  assert.equal(again.sections[0].text, result.sections[0].text)
+})
+
+test('the offload respects a live toggle and leaves sections alone when off', async () => {
+  const mcp = { get: () => false }
+  const host = harness({ config: { mcpInstructions: mcp } })
+  const off = await assemble(host, [{ name: 'mcp:blender', text: 'Blender rules.' }])
+  assert.equal(off.sections[0].text, 'Blender rules.')
+  mcp.get = () => true
+  const on = await assemble(host, off.sections)
+  assert.match(on.sections[0].text, /^\[抽屉·MCP指令\]/)
 })

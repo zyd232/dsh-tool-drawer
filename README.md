@@ -50,7 +50,9 @@ Then add `dsh-tool-drawer` to `dsh.profile.bundles` in the profile's `package.js
 
 ## Settings
 
-**Settings → Tool drawer**: enable switch, mode, desk tools, desk size, search results.
+**Settings → Tool drawer**: enable switch, mode, desk tools, desk size, search results, MCP instruction offloading.
+
+"MCP instructions in the drawer" moves every MCP server's instruction text out of the always-on system prompt, leaving a one-line summary; the model reads the full text with `mcp_instructions("<server>")` before first using that server's tools. The model may still use a server once before reading its rules.
 
 The panel follows DSH's language: English by default; DSH's Chinese locale (including browser tags such as `zh-TW`) shows Simplified Chinese.
 

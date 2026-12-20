@@ -4,10 +4,15 @@ import assert from 'node:assert/strict'
 import {
   BRIDGE_NAMES,
   DEFAULT_CORE,
+  MCP_SUMMARY_PREFIX,
   buildManifest,
+  buildMcpSummary,
   groupOf,
+  isMcpSummary,
   keepPredicate,
   keywordSearch,
+  mcpServerOfSection,
+  offloadMcpSections,
   oneLine,
   parseToolList,
   pickRef,
@@ -52,6 +57,7 @@ test('resolveConfig applies shipped defaults', () => {
   assert.equal(config.mode, 'proxy')
   assert.equal(config.maxActive, 20)
   assert.equal(config.searchLimit, 6)
+  assert.equal(config.mcpInstructions, true)
   assert.deepEqual([...config.core], DEFAULT_CORE)
 })
 
@@ -202,4 +208,66 @@ test('pickRef passes plain values and null through', () => {
   assert.equal(pickRef(false), false)
   assert.equal(pickRef(undefined), undefined)
   assert.equal(pickRef(null), null)
+})
+
+test('resolveConfig reads the MCP instruction toggle with an on-by-default semantics', () => {
+  assert.equal(resolveConfig({ mcpInstructions: true }).mcpInstructions, true)
+  assert.equal(resolveConfig({ mcpInstructions: false }).mcpInstructions, false)
+  assert.equal(resolveConfig({}).mcpInstructions, true, 'missing means the shipped default')
+  const toggle = volatileRef(true)
+  assert.equal(resolveConfig({ mcpInstructions: toggle.ref }).mcpInstructions, true)
+  toggle.set(false)
+  assert.equal(resolveConfig({ mcpInstructions: toggle.ref }).mcpInstructions, false)
+})
+
+test('mcpServerOfSection recognises only mcp:<server> section names', () => {
+  assert.equal(mcpServerOfSection('mcp:comfy-mcp'), 'comfy-mcp')
+  assert.equal(mcpServerOfSection('mcp-resource-servers'), null)
+  assert.equal(mcpServerOfSection('mcp:'), null)
+  assert.equal(mcpServerOfSection('harness'), null)
+  assert.equal(mcpServerOfSection(42), null)
+})
+
+test('buildMcpSummary points at the retrieval tool and is recognisable', () => {
+  const summary = buildMcpSummary('comfy-mcp', 12345)
+  assert.ok(summary.startsWith(MCP_SUMMARY_PREFIX))
+  assert.match(summary, /mcp_instructions\("comfy-mcp"\)/)
+  assert.match(summary, /12345/)
+  assert.equal(isMcpSummary(summary), true)
+  assert.equal(isMcpSummary('### MCP server: comfy-mcp'), false)
+  assert.equal(isMcpSummary(undefined), false)
+})
+
+test('offloadMcpSections caches full texts and replaces sections with summaries', () => {
+  const cache = new Map()
+  const sections = [
+    { name: 'mcp:comfy-mcp', text: 'full comfy rules' },
+    { name: 'mcp:blender', text: 'blender rules' },
+    { name: 'mcp-resource-servers', text: 'resource tools notice' },
+    { name: 'mcp:empty', text: '   ' },
+  ]
+  assert.equal(offloadMcpSections(sections, cache), 2)
+  assert.equal(cache.get('comfy-mcp'), 'full comfy rules')
+  assert.match(sections[0].text, /^\[抽屉·MCP指令\]/)
+  assert.equal(sections[2].text, 'resource tools notice')
+  assert.equal(sections[3].text, '   ', 'an empty section has nothing to offload')
+})
+
+test('offloadMcpSections leaves summaries alone and refreshes changed instructions', () => {
+  const cache = new Map([['comfy-mcp', 'old rules']])
+  const summary = buildMcpSummary('comfy-mcp', 9)
+  const sections = [{ name: 'mcp:comfy-mcp', text: summary }]
+  assert.equal(offloadMcpSections(sections, cache), 0)
+  assert.equal(sections[0].text, summary)
+  // A reconnect delivers fresh instructions; the cache must follow.
+  sections[0].text = 'new rules after reconnect'
+  assert.equal(offloadMcpSections(sections, cache), 1)
+  assert.equal(cache.get('comfy-mcp'), 'new rules after reconnect')
+})
+
+test('buildManifest mentions the MCP instruction drawer when enabled', () => {
+  const plain = buildManifest([{ name: 'a', description: 'x' }], 'proxy')
+  assert.ok(!plain.includes('mcp_instructions'))
+  const offloaded = buildManifest([{ name: 'a', description: 'x' }], 'proxy', true)
+  assert.match(offloaded, /mcp_instructions/)
 })
