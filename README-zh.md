@@ -60,6 +60,7 @@ dsh plugin --profile <profile> add link:/path/to/dsh-tool-drawer
 
 | DSH | 验证日期 |
 |---|---|
+| 0.3.0-rc.4 | 2026-12-21 |
 | 0.3.0-rc.1 | 2026-12-13 |
 
 插件 0.2.0 起只面向 DSH 0.3。DSH 0.2 移除的 `tools.resolve()` 正是 0.1.x 依赖的接缝，所以 0.1.x 停在 0.2.2-rc.5。

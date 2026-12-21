@@ -60,6 +60,7 @@ The panel follows DSH's language: English by default; DSH's Chinese locale (incl
 
 | DSH | Verified |
 |---|---|
+| 0.3.0-rc.4 | 2026-12-21 |
 | 0.3.0-rc.1 | 2026-12-13 |
 
 Plugin 0.2.0 and later target DSH 0.3. DSH 0.2 removed the `tools.resolve()` seam this plugin used to wrap, so the 0.1.x line stops at 0.2.2-rc.5.
