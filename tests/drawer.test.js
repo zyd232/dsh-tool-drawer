@@ -5,19 +5,25 @@ import {
   BRIDGE_NAMES,
   DEFAULT_CORE,
   MCP_SUMMARY_PREFIX,
+  applyAgentRule,
   buildManifest,
   buildMcpSummary,
+  cwdMatches,
   groupOf,
   isMcpSummary,
   keepPredicate,
   keywordSearch,
   mcpServerOfSection,
+  matchAgentRule,
   offloadMcpSections,
   oneLine,
+  parseAgentRules,
   parseToolList,
   pickRef,
   resolveConfig,
+  splitCoreEntries,
   takesNoArguments,
+  unknownToolHint,
 } from '../lib/drawer.js'
 
 /**
@@ -59,6 +65,8 @@ test('resolveConfig applies shipped defaults', () => {
   assert.equal(config.searchLimit, 6)
   assert.equal(config.mcpInstructions, true)
   assert.deepEqual([...config.core], DEFAULT_CORE)
+  assert.deepEqual(config.corePrefixes, [])
+  assert.deepEqual(config.rules, [])
 })
 
 test('resolveConfig accepts expand mode and a custom core list', () => {
@@ -270,4 +278,83 @@ test('buildManifest mentions the MCP instruction drawer when enabled', () => {
   assert.ok(!plain.includes('mcp_instructions'))
   const offloaded = buildManifest([{ name: 'a', description: 'x' }], 'proxy', true)
   assert.match(offloaded, /mcp_instructions/)
+})
+
+test('splitCoreEntries separates exact names from prefix patterns', () => {
+  const split = splitCoreEntries(['read', 'mcp__comfy-mcp__*', 'mcp__blender__*', 'read'])
+  assert.deepEqual([...split.exact], ['read'])
+  assert.deepEqual(split.prefixes, ['mcp__comfy-mcp__', 'mcp__blender__'])
+})
+
+test('resolveConfig keeps wildcard entries as prefixes', () => {
+  const config = resolveConfig({ coreTools: 'read, mcp__comfy-mcp__*' })
+  assert.deepEqual([...config.core], ['read'])
+  assert.deepEqual(config.corePrefixes, ['mcp__comfy-mcp__'])
+})
+
+test('keepPredicate admits prefix matches next to exact names', () => {
+  const keep = keepPredicate(resolveConfig({ coreTools: 'read, mcp__comfy-mcp__*' }), [])
+  assert.equal(keep('read'), true)
+  assert.equal(keep('mcp__comfy-mcp__generate_image'), true)
+  assert.equal(keep('mcp__comfy-mcp'), false, 'the prefix itself is not a tool')
+  assert.equal(keep('mcp__blender__anything'), false)
+})
+
+test('parseAgentRules accepts well-formed entries and drops the rest', () => {
+  const rules = parseAgentRules(
+    JSON.stringify([
+      { preset: 'qq-bridge', core: 'mcp__qq__*' },
+      { cwd: 'G:\\work\\bot', exempt: true },
+      { preset: '  ' },
+      'nonsense',
+      { preset: 'x', exempt: 'yes' },
+    ]),
+  )
+  assert.equal(rules.length, 3)
+  assert.deepEqual(rules[0], { exempt: false, preset: 'qq-bridge', core: ['mcp__qq__*'] })
+  assert.deepEqual(rules[1], { exempt: true, cwd: 'G:\\work\\bot' })
+  assert.equal(rules[2].exempt, false, 'a non-boolean exempt is not an exemption')
+})
+
+test('parseAgentRules reads a broken document as no rules', () => {
+  assert.deepEqual(parseAgentRules('{not json'), [])
+  assert.deepEqual(parseAgentRules('{"preset": "x"}'), [])
+  assert.deepEqual(parseAgentRules(''), [])
+  assert.deepEqual(parseAgentRules(undefined), [])
+})
+
+test('matchAgentRule picks the first rule whose matchers all fit', () => {
+  const rules = parseAgentRules(
+    JSON.stringify([
+      { cwd: 'G:\\Other', core: 'read' },
+      { preset: 'qq-bridge', exempt: true },
+    ]),
+  )
+  const agent = { session: { header: { agentPreset: 'qq-bridge', cwd: 'G:\\Work\\qq' } } }
+  assert.equal(matchAgentRule(rules, agent).preset, 'qq-bridge')
+  const other = { session: { header: { agentPreset: 'main', cwd: 'G:\\Elsewhere' } } }
+  assert.equal(matchAgentRule(rules, other), undefined)
+  assert.equal(matchAgentRule(rules, { id: 'no-session' }), undefined)
+})
+
+test('cwdMatches is a case-insensitive prefix test', () => {
+  assert.equal(cwdMatches('g:\\work\\qq', 'G:\\Work\\QQ\\session'), true)
+  assert.equal(cwdMatches('G:\\Work', 'G:\\Workspace'), true, 'prefix, not path segment')
+  assert.equal(cwdMatches('G:\\Work', undefined), false)
+})
+
+test('applyAgentRule swaps the core list only when a rule carries one', () => {
+  const config = resolveConfig({ coreTools: 'read' })
+  assert.equal(applyAgentRule(config, undefined), config)
+  assert.equal(applyAgentRule(config, { exempt: true }), config)
+  const overridden = applyAgentRule(config, { core: ['write', 'mcp__x__*'] })
+  assert.deepEqual([...overridden.core], ['write'])
+  assert.deepEqual(overridden.corePrefixes, ['mcp__x__'])
+})
+
+test('unknownToolHint names the tool and the retrieval route', () => {
+  const hint = unknownToolHint('mcp__comfy-mcp__generate_image')
+  assert.match(hint, /mcp__comfy-mcp__generate_image/)
+  assert.match(hint, /use_tool/)
+  assert.match(hint, /describe_tool/)
 })

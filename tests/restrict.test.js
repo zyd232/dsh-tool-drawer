@@ -53,10 +53,19 @@ function configFor(overrides = {}) {
     enabled: true,
     mode: 'proxy',
     core: new Set(['read']),
+    corePrefixes: [],
+    rules: [],
     maxActive: 20,
     searchLimit: 6,
     ...overrides,
   }
+}
+
+/** An Agent carrying a session header, the way the host exposes one. */
+function headedAgent(preset, cwd) {
+  const base = scopedAgent()
+  base.agent.session = { header: { agentPreset: preset, cwd } }
+  return base
 }
 
 test('denyList keeps the desk, the bridge and the reserved entry out', () => {
@@ -306,4 +315,50 @@ test('releaseAll lifts every Agent it has seen', () => {
   assert.deepEqual(first.active(), [])
   assert.deepEqual(second.active(), [])
   assert.equal(scope.agents.size, 0)
+})
+
+test('a matching rule replaces the core list for its Agent only', () => {
+  const { agent: matched } = headedAgent('qq-bridge', 'G:\\bots')
+  const other = scopedAgent()
+  const config = configFor({
+    rules: [{ exempt: false, preset: 'qq-bridge', core: ['read', 'pwsh'] }],
+  })
+  const scope = new DrawerScope({ tools: fakeTools(['read', 'pwsh', 'mcp__x__y']), readConfig: () => config })
+  scope.refresh(matched)
+  scope.refresh(other.agent)
+  // The matched agent keeps only mcp__x__y denied; the other agent keeps the global desk.
+  assert.equal(scope.records.size, 2)
+  const matchedRecord = [...scope.records.values()].find((record) => record.agent === matched)
+  const otherRecord = [...scope.records.values()].find((record) => record.agent === other.agent)
+  assert.deepEqual(matchedRecord.deny, ['mcp__x__y'])
+  assert.deepEqual(otherRecord.deny, ['mcp__x__y', 'pwsh'])
+})
+
+test('an exempt rule lifts the restriction entirely', () => {
+  const { agent, installed } = headedAgent('qq-bridge', 'G:\\bots')
+  const config = configFor({ rules: [{ exempt: true, preset: 'qq-bridge' }] })
+  const scope = new DrawerScope({ tools: fakeTools(['read', 'pwsh']), readConfig: () => config })
+  scope.refresh(agent)
+  assert.equal(installed.length, 0, 'an exempt Agent never gets a deny list')
+  assert.equal(scope.records.size, 0)
+})
+
+test('exemption takes effect when the rule appears mid-flight', () => {
+  const { agent, active, installed } = headedAgent('qq-bridge', 'G:\\bots')
+  let rules = []
+  const scope = new DrawerScope({ tools: fakeTools(['read', 'pwsh']), readConfig: () => configFor({ rules }) })
+  scope.refresh(agent)
+  assert.deepEqual(active(), [['pwsh']])
+  rules = [{ exempt: true, preset: 'qq-bridge' }]
+  scope.refresh(agent)
+  assert.deepEqual(active(), [], 'the installed restriction is lifted')
+  assert.equal(installed.length, 1)
+})
+
+test('a wildcard core prefix keeps whole tool families', () => {
+  const { agent, active } = scopedAgent()
+  const config = configFor({ core: new Set(['read']), corePrefixes: ['mcp__x__'] })
+  const scope = new DrawerScope({ tools: fakeTools(['read', 'pwsh', 'mcp__x__a', 'mcp__y__b']), readConfig: () => config })
+  scope.refresh(agent)
+  assert.deepEqual(active(), [['mcp__y__b', 'pwsh']])
 })

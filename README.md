@@ -50,7 +50,14 @@ Then add `dsh-tool-drawer` to `dsh.profile.bundles` in the profile's `package.js
 
 ## Settings
 
-**Settings → Tool drawer**: enable switch, mode, desk tools, desk size, search results, MCP instruction offloading.
+**Settings → Tool drawer**: enable switch, mode, desk tools, desk size, search results, agent rules, MCP instruction offloading.
+
+Desk tools accept prefix wildcards: one `mcp__comfy-mcp__*` admits a whole MCP server instead of listing its tools one by one.
+
+**Agent rules** give individual agents their own desk: a rule matches by **agent preset name** (exact) or **workspace directory** (prefix), and the first matching rule wins. Each rule can:
+
+- replace the global desk-tool list for that agent (wildcards included);
+- or skip the drawer entirely, leaving the agent with the stock tool list — handy for bridge or automation agents whose prompts hard-code their `mcp__…` tool names.
 
 "MCP instructions in the drawer" moves every MCP server's instruction text out of the always-on system prompt, leaving a one-line summary; the model reads the full text with `mcp_instructions("<server>")` before first using that server's tools. The model may still use a server once before reading its rules.
 
@@ -67,7 +74,7 @@ Plugin 0.2.0 and later target DSH 0.3. DSH 0.2 removed the `tools.resolve()` sea
 
 ## Notes
 
-- A direct call to a drawer tool by its real name still fails with `UNKNOWN_TOOL`; the note sends the model through `use_tool` instead, which needs no lookup first.
+- A direct call to a drawer tool by its real name still fails with `UNKNOWN_TOOL`, but the error now carries the retrieval route: it tells the model the tool sits in the drawer and to go through `use_tool` (with `describe_tool` first if the arguments are unsure), so an agent that never read the manifest can still recover.
 - Drawer mode trades one extra round trip per hidden-tool call for a much smaller prompt.
 - Desk mode changes the tool list, which invalidates llama.cpp's prompt prefix cache — expect one slower step per change.
 

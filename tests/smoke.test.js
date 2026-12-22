@@ -101,9 +101,9 @@ function harness(options = {}) {
   apply(ctx, options.config ?? {})
 
   /** Mint an Agent whose scope honours `restrict()` and reports its own view. */
-  function agent() {
+  function agent(header) {
     const skip = new Set()
-    const agent = {
+    const created = {
       id: 'agent',
       ctx: {
         tools: {
@@ -117,8 +117,9 @@ function harness(options = {}) {
         },
       },
     }
-    denied.set(agent, skip)
-    return agent
+    if (header !== undefined) created.session = { header }
+    denied.set(created, skip)
+    return created
   }
 
   function emit(name, payload) {
@@ -419,4 +420,68 @@ test('the offload respects a live toggle and leaves sections alone when off', as
   mcp.get = () => true
   const on = await assemble(host, off.sections)
   assert.match(on.sections[0].text, /^\[抽屉·MCP指令\]/)
+})
+
+test('a preset rule gives one agent its own desk', () => {
+  const host = harness({
+    config: { agentRules: JSON.stringify([{ preset: 'qq', core: 'read, mcp__comfy-mcp__*' }]) },
+  })
+  const qq = host.agent({ agentPreset: 'qq', cwd: 'G:\\bots' })
+  const main = host.agent({ agentPreset: 'main', cwd: 'G:\\main' })
+  host.emit('agent/created', { agent: qq })
+  host.emit('agent/created', { agent: main })
+  const qqNames = host.names(qq)
+  assert.ok(qqNames.includes('mcp__comfy-mcp__generate_image'), 'the wildcard keeps the whole server')
+  assert.ok(qqNames.includes('read'))
+  assert.ok(!qqNames.includes('web_search'), 'the rule list replaces, it does not add to, the global core')
+  const mainNames = host.names(main)
+  assert.ok(!mainNames.includes('mcp__comfy-mcp__generate_image'), 'other agents keep the global desk')
+})
+
+test('an exempt rule leaves the agent with the stock table and an empty note', () => {
+  const host = harness({ config: { agentRules: JSON.stringify([{ preset: 'qq', exempt: true }]) } })
+  const qq = host.agent({ agentPreset: 'qq', cwd: 'G:\\bots' })
+  host.emit('agent/created', { agent: qq })
+  assert.deepEqual(
+    host.names(qq),
+    [...catalog().map((definition) => definition.name), 'describe_tool', 'find_tool', 'mcp_instructions', 'use_tool'].sort(),
+  )
+  assert.equal(host.contexts.get('tool-drawer:catalog').text({ scope: qq }), '')
+})
+
+/** Drive the post-execute waterfall the way the host does: listener(exec, result, next). */
+function postExecute(host, exec, result) {
+  const handler = host.listeners.get('tools/post-execute')
+  assert.ok(handler, 'the plugin listens on tools/post-execute')
+  return handler(exec, result, async () => ({ kind: 'accept' }))
+}
+
+test('a direct call to a hidden tool gets the retrieval hint', async () => {
+  const host = harness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const decision = await postExecute(host, { agent }, {
+    isError: true,
+    error: { message: 'unknown tool "mcp__comfy-mcp__generate_image"; tools you can call directly: read' },
+    content: [{ type: 'text', text: 'unknown tool "mcp__comfy-mcp__generate_image"' }],
+  })
+  assert.equal(decision.kind, 'accept')
+  const text = decision.content.map((block) => block.text).join('\n')
+  assert.match(text, /use_tool/)
+  assert.match(text, /mcp__comfy-mcp__generate_image/)
+  assert.match(text, /describe_tool/)
+})
+
+test('the hint skips other errors and names the registry does not know', async () => {
+  const host = harness()
+  const plain = { isError: false, content: [{ type: 'text', text: 'fine' }] }
+  const accepted = await postExecute(host, {}, plain)
+  assert.equal(accepted.kind, 'accept')
+  assert.equal(accepted.content, undefined, 'an untouched decision passes through')
+  const other = await postExecute(host, {}, {
+    isError: true,
+    error: { message: 'unknown tool "totally_absent"' },
+    content: [],
+  })
+  assert.equal(other.content, undefined, 'a name outside the catalog stays untouched')
 })
