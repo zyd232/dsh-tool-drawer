@@ -52,7 +52,7 @@ Then add `dsh-tool-drawer` to `dsh.profile.bundles` in the profile's `package.js
 
 **Settings → Tool drawer**: enable switch, mode, desk tools, desk size, search results, agent rules, MCP instruction offloading.
 
-Desk tools accept prefix wildcards: one `mcp__comfy-mcp__*` admits a whole MCP server instead of listing its tools one by one.
+Desk tools accept **prefix wildcards**: an entry ending in `*` matches every tool whose name starts with that prefix. `mcp__comfy-mcp__*` keeps a whole MCP server's tools on the desk in one line, while an exact name like `read` still matches only itself — the two can be mixed freely in one list. Each agent rule carries its own desk-tool list with the same syntax.
 
 **Agent rules** give individual agents their own desk: a rule matches by **agent preset name** (exact) or **workspace directory** (prefix), and the first matching rule wins. Each rule can:
 
