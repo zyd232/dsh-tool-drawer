@@ -305,6 +305,16 @@ test('resolves gives up on a restriction it cannot lift', async () => {
   assert.ok(Date.now() - started >= 30, 'the wait is bounded, not skipped')
 })
 
+test('resolves admits a PTC program binding visible through getRegistration', async () => {
+  const tools = {
+    getAll: () => [],
+    get: (name) => (name === 'run_code' ? { name: 'run_code' } : undefined),
+    getRegistration: (name) => (name === 'mcp__x__y' ? { name: 'mcp__x__y' } : undefined),
+  }
+  const scope = new DrawerScope({ tools, readConfig: () => configFor() })
+  assert.equal(await scope.resolves({}, 'mcp__x__y', 40), true)
+})
+
 test('releaseAll lifts every Agent it has seen', () => {
   const first = scopedAgent()
   const second = scopedAgent()

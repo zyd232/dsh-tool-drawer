@@ -69,17 +69,19 @@ Each row pairs a DSH version range — the arms `@deepseek-ai/dsh-*` peers and `
 
 | DSH version range | Plugin version | Notes |
 |---|---|---|
-| `>=0.4.0-rc.1` | 0.4.2 – 0.4.3 | ✅ Verified |
+| `>=0.4.1-alpha.1` | 0.4.4+ | ✅ Verified |
+| `>=0.4.0-rc.1 <0.4.1-0` | 0.4.2 – 0.4.3 | ✅ Verified |
 | `>=0.3.0-rc.1 <0.4.0-0` | 0.2.0 – 0.4.1 | ✅ Verified |
 | `<0.3.0-rc.1` | 0.1.0 – 0.1.2 | ✅ Verified |
 
-_Last verified: DSH `0.4.0-rc.2`._
+_Last verified: DSH `0.4.1-alpha.1`._
 
 ## Notes
 
 - A direct call to a drawer tool by its real name still fails with `UNKNOWN_TOOL`, but the error now carries the retrieval route: it tells the model the tool sits in the drawer and to go through `use_tool` (with `describe_tool` first if the arguments are unsure), so an agent that never read the manifest can still recover.
 - Drawer mode trades one extra round trip per hidden-tool call for a much smaller prompt.
 - Desk mode changes the tool list, which invalidates llama.cpp's prompt prefix cache — expect one slower step per change.
+- **PTC roots** (`tool-registry-ptc`, the default agent preset since the 0.4.1 generation): hidden tools are program bindings, not root entries. `use_tool` lifts the deny and dispatches the binding through the root's staged pipeline, so the same pre/post-execute, approval, and result-finalization hooks apply; concurrent calls queue behind each other because the persistent PTC runtime accepts one run per state owner at a time.
 
 ## License
 

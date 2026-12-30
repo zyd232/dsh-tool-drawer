@@ -485,3 +485,152 @@ test('the hint skips other errors and names the registry does not know', async (
   })
   assert.equal(other.content, undefined, 'a name outside the catalog stays untouched')
 })
+
+/**
+ * A host standing in for DSH 0.4 with a PTC root: the root only answers
+ * `get('run_code')` and `getAll(agent)` returns the program entry. Other tools
+ * are visible registrations, dispatched by the root's staged pipeline after
+ * the drawer lifts its deny.
+ */
+function ptcHarness() {
+  const hiddenName = 'mcp__comfy-mcp__generate_image'
+  const base = catalog()
+  const bridge = new Map()
+  const listeners = new Map()
+  const executed = []
+  let inFlight = 0
+  let peakInFlight = 0
+  const denied = new WeakMap()
+  const all = () => [...base, ...bridge.values()]
+  const visibleFor = (agent) => {
+    const skip = denied.get(agent)
+    const list = all()
+    return skip === undefined ? list : list.filter((definition) => !skip.has(definition.name))
+  }
+  const tools = {
+    getAll(agent) {
+      return agent === undefined ? all() : [{ name: 'run_code' }]
+    },
+    get(name, agent) {
+      if (agent === undefined) return all().find((definition) => definition.name === name)
+      return name === 'run_code' ? { name: 'run_code' } : undefined
+    },
+    getRegistration(name, agent) {
+      return visibleFor(agent).find((definition) => definition.name === name)
+    },
+    register(definition) {
+      bridge.set(definition.name, definition)
+      return () => bridge.delete(definition.name)
+    },
+    selectRoot(agent) {
+      return {
+        pipeline: {
+          async prepare(input) {
+            const definition = visibleFor(input.agent).find((entry) => entry.name === input.name)
+            if (definition === undefined) {
+              return { kind: 'final-result', exec: input, result: { isError: true, content: [{ type: 'text', text: `unknown tool ${input.name}` }] } }
+            }
+            return { kind: 'dispatch', exec: { ...input, definition } }
+          },
+          async dispatch(exec) {
+            inFlight += 1
+            if (inFlight > peakInFlight) peakInFlight = inFlight
+            executed.push({ callId: exec.callId, name: exec.name, arguments: exec.arguments, agent: exec.agent })
+            // A real dispatch evaluates a program in the PTC runtime; give an
+            // overlapping call time to collide if nothing serializes them.
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            inFlight -= 1
+            return {
+              kind: 'post-result',
+              result: { isError: false, content: [{ type: 'text', text: `ran ${exec.name} with ${JSON.stringify(exec.arguments)}` }] },
+            }
+          },
+          async complete(_exec, outcome) {
+            return outcome.result
+          },
+        },
+      }
+    },
+    async execute() {
+      throw new Error('a PTC binding must be dispatched through its root pipeline, not ctx.tools.execute')
+    },
+  }
+  const ctx = {
+    tools,
+    systemPrompt: { context() { return () => {} } },
+    logger: { debug() {}, warn() {} },
+    on(name, handler) {
+      listeners.set(name, handler)
+      return () => listeners.delete(name)
+    },
+    effect(fn) {
+      const dispose = fn()
+      return () => {
+        if (typeof dispose === 'function') dispose()
+      }
+    },
+  }
+  apply(ctx, { config: { coreTools: 'read' } })
+  function agent() {
+    const skip = new Set()
+    const created = {
+      id: 'agent',
+      ctx: {
+        tools: {
+          restrict(filter) {
+            const added = filter.deny.filter((name) => !skip.has(name))
+            for (const name of filter.deny) skip.add(name)
+            return () => {
+              for (const name of added) skip.delete(name)
+            }
+          },
+        },
+      },
+    }
+    denied.set(created, skip)
+    return created
+  }
+  function emit(name, payload) {
+    const handler = listeners.get(name)
+    return handler === undefined ? undefined : handler(payload, () => {})
+  }
+  return { registered: bridge, tools, agent, emit, executed, peak: () => peakInFlight }
+}
+
+test('use_tool dispatches a PTC program binding through the root pipeline and restores the drawer', async () => {
+  const host = ptcHarness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  assert.equal(host.tools.getRegistration('mcp__comfy-mcp__generate_image', agent), undefined, 'hidden while the drawer is closed')
+
+  const value = await host.registered
+    .get('use_tool')
+    .execute({ name: 'mcp__comfy-mcp__generate_image', arguments: { prompt: 'cat' } }, exec({ agent }))
+  assertLossless(value)
+  assert.equal(value.isError, false)
+  assert.match(value.text, /mcp__comfy-mcp__generate_image/)
+  assert.match(value.text, /cat/)
+
+  assert.equal(host.executed.length, 1)
+  const call = host.executed[0]
+  assert.equal(call.agent, agent)
+  assert.equal(call.name, 'mcp__comfy-mcp__generate_image')
+  assert.deepEqual(call.arguments, { prompt: 'cat' })
+  assert.equal(host.tools.getRegistration('mcp__comfy-mcp__generate_image', agent), undefined, 'the drawer closes again after the dispatch')
+})
+
+test('concurrent use_tool calls queue behind one PTC runtime slot', async () => {
+  const host = ptcHarness()
+  const agent = host.agent()
+  host.emit('agent/created', { agent })
+  const bridge = host.registered.get('use_tool')
+  const call = (prompt) =>
+    bridge.execute({ name: 'mcp__comfy-mcp__generate_image', arguments: { prompt } }, exec({ agent }))
+  const [first, second] = await Promise.all([call('a'), call('b')])
+  assert.equal(first.isError, false)
+  assert.equal(second.isError, false)
+  assert.match(first.text, /ran mcp__comfy-mcp__generate_image with {"prompt":"a"}/)
+  assert.match(second.text, /ran mcp__comfy-mcp__generate_image with {"prompt":"b"}/)
+  assert.equal(host.executed.length, 2)
+  assert.equal(host.peak(), 1, 'the persistent PTC runtime never sees two dispatches at once')
+})
